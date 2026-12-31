@@ -1,0 +1,74 @@
+name: Publish image to GHCR
+# For forks. Upstream publishes through Prow and cloudbuild.yaml, which a fork
+# cannot use. Manual only: Actions > "Publish image to GHCR" > Run workflow,
+# then pick the branch to build. The workflow file must exist on the fork's
+# default branch for the "Run workflow" button to appear.
+#
+# Pushes ghcr.io/<owner>/iscsi-csi:<tag> (linux/amd64) with the built-in
+# GITHUB_TOKEN; no secrets to set up. The digest goes to the job summary, so the
+# deployment can pin ghcr.io/<owner>/iscsi-csi@sha256:... instead of a tag.
+# A new GHCR package is private until its visibility is changed on GitHub
+# (Packages > the package > Package settings); nodes that pull it anonymously
+# need it public.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image tag (default: sha-<first 7 characters of the commit>)"
+        required: false
+        type: string
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    name: Build and push
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Unit tests
+        run: make unit-test
+      - name: Build the binary
+        run: make iscsi
+      - name: Log in to GHCR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "${GITHUB_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+      - name: Create a BuildKit builder
+        run: docker buildx create --name publish --driver docker-container --use
+      - name: Build and push
+        env:
+          # Passed through the environment, never interpolated into the script.
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          tag="${INPUT_TAG:-sha-${GITHUB_SHA::7}}"
+          if [[ ! "${tag}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "Invalid image tag: ${tag}" >&2
+            exit 1
+          fi
+          image="ghcr.io/${owner}/iscsi-csi"
+          docker buildx build \
+            --pull \
+            --push \
+            --platform linux/amd64 \
+            --build-arg ARCH=amd64 \
+            --provenance=false \
+            --sbom=false \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --metadata-file "${RUNNER_TEMP}/build.json" \
+            --tag "${image}:${tag}" \
+            .
+          digest="$(jq -r '.["containerimage.digest"]' "${RUNNER_TEMP}/build.json")"
+          {
+            echo "Pushed \`${image}:${tag}\`"
+            echo
+            echo "Pin it by digest: \`${image}@${digest}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
