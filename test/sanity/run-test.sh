@@ -67,7 +67,14 @@ fi
 
 echo 'Begin to run sanity test...'
 # shortcut: csi-test v5.6.0 panics on skipped group snapshots, remove after upgrading.
-skipTests='Controller Server|GroupController VolumeGroupSnapshots|should work|should be idempotent|should remove target path'
+# "should fail when volume does not exist on the specified path" (NodeGetVolumeStats)
+# first creates, controller-publishes, stages and publishes a volume
+# (pkg/sanity/node.go:683-710, MustCreateVolume). This driver has no
+# controller (CreateVolume is Unimplemented), like the other "should work"
+# tests skipped here, so the test cannot run. The NodeGetVolumeStats
+# NotFound behaviour is covered by "should fail when volume is not found" and
+# by the unit tests in pkg/iscsi.
+skipTests='Controller Server|GroupController VolumeGroupSnapshots|should work|should be idempotent|should remove target path|should fail when volume does not exist on the specified path'
 CSI_SANITY_BIN=$GOPATH/bin/csi-sanity
 if [ -z "$GITHUB_ACTIONS" ]
 then
